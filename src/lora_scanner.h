@@ -1,0 +1,173 @@
+#pragma once
+#include <Arduino.h>
+
+enum class PresetKind : uint8_t {
+    LORAWAN,
+    MESHCORE,
+    MESH_BAND,
+    P2P
+};
+
+struct LoRaPreset {
+    const char* shortName;
+    const char* label;
+    const char* freqMhz;
+    const char* sf;
+    const char* bw;       // "125", "250", "500", "62.5"
+    uint8_t txPr;
+    uint8_t rxPr;
+    bool netPublic;       // true = 0x34 (LoRaWAN), false = 0x12 (Private/Mesh)
+    uint16_t dwellMs;     // Auto-scan dwell time
+    PresetKind kind;
+};
+
+struct LoRaPacket {
+    uint32_t timestampMs = 0;
+    uint8_t presetIdx = 0;
+    int16_t rssi = 0;
+    int8_t snr = 0;
+    uint16_t len = 0;
+    char proto[8] = "";       // "LW", "MC", "MESH", "P2P"
+    char pktType[12] = "";    // "UnconfUp", "JoinReq", "ADVERT", "TXT", etc.
+    char nodeId[20] = "";     // DevAddr / PubKey prefix / label
+    char preview[36] = "";    // Short hex or ASCII snippet
+    char rawHex[128] = "";    // Truncated raw hex payload
+};
+
+struct DiscoveredNode {
+    bool active = false;
+    char nodeId[20] = "";
+    char proto[8] = "";
+    char lastType[12] = "";
+    char extra[20] = "";      // e.g. MeshCore advert name or FCnt
+    uint8_t lastPresetIdx = 0;
+    int16_t lastRssi = 0;
+    int16_t bestRssi = -200;
+    int8_t lastSnr = 0;
+    uint32_t count = 0;
+    uint32_t lastSeenMs = 0;
+};
+
+struct LoRaInfo {
+    bool detected = false;
+    uint32_t baud = 0;
+    char version[32] = "";
+    char devAddr[24] = "";
+    char devEui[32] = "";
+    char appEui[32] = "";
+    char tempStr[16] = "";
+    char vddStr[16] = "";
+    bool testModeOk = false;
+    bool rfCfgOk = false;
+    bool rxActive = false;
+    bool bw62Supported = false;
+    int16_t lastChannelRssi = -120;
+    int16_t meshUkRssi = -120;        // 869.618 MHz (MeshCore UK Narrow) RF energy
+    int16_t meshUkPeakRssi = -120;
+    int16_t meshEuRssi = -120;        // 869.525 MHz (Meshtastic EU_868 / MeshCore Wide) RF energy
+    int16_t meshEuPeakRssi = -120;
+    char lastError[48] = "";
+};
+
+class LoRaScanner {
+public:
+    static constexpr uint8_t MAX_PACKETS = 32;
+    static constexpr uint8_t MAX_NODES = 32;
+
+    bool begin(Stream* logOut = nullptr);
+    void setAtHooks(void (*beforeAt)(), void (*afterAt)()) {
+        _beforeAt = beforeAt;
+        _afterAt = afterAt;
+    }
+    void loop();
+
+    // Controls
+    void setAutoScan(bool enable);
+    bool isAutoScan() const { return _autoScan; }
+    void setEcoMode(bool enable);
+    bool isEcoMode() const { return _ecoMode; }
+    bool isRadioSleeping() const { return _radioSleeping; }
+    void nextPreset();
+    void prevPreset();
+    void selectPreset(uint8_t idx);
+    void clearHistory();
+    void sendRawAT(const char* cmd, Stream& out);
+
+    // State accessors
+    const LoRaInfo& info() const { return _info; }
+    uint8_t presetCount() const;
+    const LoRaPreset& preset(uint8_t idx) const;
+    const LoRaPreset& currentPreset() const;
+    uint8_t currentPresetIndex() const { return _presetIdx; }
+    bool isPresetSupported(uint8_t idx) const;
+    uint32_t presetHits(uint8_t idx) const;
+    float dwellProgress() const;
+
+    uint32_t totalPackets() const { return _totalPackets; }
+    uint8_t packetCount() const { return _packetCount; }
+    const LoRaPacket& packetNewest(uint8_t offsetFromNewest) const;
+
+    uint8_t nodeCount() const { return _nodeCount; }
+    const DiscoveredNode& node(uint8_t idx) const { return _nodes[idx]; }
+
+    bool consumePacketFlag() {
+        bool f = _newPacketFlag;
+        _newPacketFlag = false;
+        return f;
+    }
+    bool consumeStateChanged() {
+        bool f = _stateChanged;
+        _stateChanged = false;
+        return f;
+    }
+
+    void printReport(Stream& out) const;
+    void printNodes(Stream& out) const;
+
+private:
+    bool sendAT(const char* cmd, String& resp, uint32_t timeoutMs = 800, const char* expect = nullptr);
+    int16_t measureRssi(const char* freqMhz);
+    void drainInput();
+    bool applyCurrentPreset();
+    void handleLine(const String& line);
+    void processReceivedPacket(const String& hexStr);
+    void decodeLoRaWAN(const uint8_t* buf, size_t len, LoRaPacket& pkt, char* extraOut, size_t extraSz);
+    void decodeMeshOrP2P(const uint8_t* buf, size_t len, PresetKind kind, LoRaPacket& pkt, char* extraOut, size_t extraSz);
+    void upsertNode(const LoRaPacket& pkt, const char* extra);
+    uint8_t findNextSupported(uint8_t startIdx, int8_t dir) const;
+
+    Stream* _log = nullptr;
+    void (*_beforeAt)() = nullptr;
+    void (*_afterAt)() = nullptr;
+    LoRaInfo _info;
+
+    uint8_t _presetIdx = 0;
+    bool _autoScan = true;
+    bool _ecoMode = false;
+    bool _radioSleeping = false;
+    uint32_t _radioSleepUntilMs = 0;
+    uint32_t _presetStartMs = 0;
+    uint32_t _dwellExtraMs = 0;
+
+    // Pending RX metadata from "+TEST: LEN:..., RSSI:..., SNR:..."
+    bool _hasPendingMeta = false;
+    uint16_t _pendingLen = 0;
+    int16_t _pendingRssi = 0;
+    int8_t _pendingSnr = 0;
+
+    String _rxLine;
+
+    LoRaPacket _packets[MAX_PACKETS];
+    uint8_t _packetHead = 0;
+    uint8_t _packetCount = 0;
+    uint32_t _totalPackets = 0;
+
+    DiscoveredNode _nodes[MAX_NODES];
+    uint8_t _nodeCount = 0;
+
+    uint32_t _presetHits[16] = {0};
+    bool _presetSupported[16] = {false};
+
+    bool _newPacketFlag = false;
+    bool _stateChanged = true;
+};

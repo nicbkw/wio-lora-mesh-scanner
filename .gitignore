@@ -1,0 +1,8 @@
+.pio/
+.vscode/
+rtl8720-update/
+*.bin
+*.elf
+*.uf2
+.DS_Store
+Thumbs.db
