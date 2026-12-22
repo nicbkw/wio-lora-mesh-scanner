@@ -43,10 +43,36 @@ A flicker-free, low-power PlatformIO firmware for the **Seeed Wio Terminal** sta
 ### USB Serial Console (`115200` baud)
 `status` | `bat` | `lora` | `gps [sleep|wake]` | `sd [list|dump|remount]` | `log` | `eco [on|off]` | `screen [on|off|<sec>]` | `watch [dual|eu|uk]` | `rfthresh <dB>` | `rfreset` | `nodes` | `scan` | `hold` | `next` | `prev` | `clear` | `mute` | `at <CMD>`
 
+- **`watch [dual|eu|uk]`** — Lock immediately onto `RF MESH DUAL` (`869.525` + `869.618 MHz`), `RF 869.525` (`eu` / `869.525`), or `RF 869.618` (`uk` / `869.618`) in Hold `[H]` mode.
+- **`rfthresh <dB>`** — Set the RF burst detection margin above the adaptive noise floor (default `8` dB, range `4–30` dB).
+- **`rfreset`** — Reset RF Watch noise-floor baselines, peak RSSI, and burst counters.
+
+## Fast RF Burst / Energy Watcher (Meshtastic & MeshCore Narrow)
+
+### Why it exists
+The LoRa-E5's stock Seeed AT firmware (`AT+TEST=RFCFG`) only supports sync words `0x34` (`NET=ON`, LoRaWAN) and `0x12` (`NET=OFF`, Private), bandwidths `125 / 250 / 500 kHz`, and fixed `CR 4/5`. As a result, it cannot directly demodulate packets from devices like the **Seeed SenseCAP Card Tracker T1000-E** running:
+- **Meshtastic `EU_868` (`LongFast`):** `869.525 MHz`, `SF11`, `BW250`, **sync word `0x2B`**
+- **MeshCore `EU/UK (Narrow)`:** `869.618 MHz`, `SF8`, **`BW 62.5 kHz`**, **`CR 4/8`**
+
+*(Devices running **MeshCore `EU/UK (Wide)`** on `869.525 MHz` `SF11/BW250` sync `0x12` are still decoded directly on the `MESH 869.5 SF11` preset.)*
+
+### How it works
+Three `RF_WATCH` presets continuously poll `AT+TEST=RSSI` at ~12–15 Hz instead of waiting for packet demodulation:
+| Preset | Frequency | Filter BW | Targets |
+| :--- | :--- | :--- | :--- |
+| **`RF 869.525`** | `869.525 MHz` | `250 kHz` | Meshtastic `EU_868` (`0x2B`) & MeshCore Wide |
+| **`RF 869.618`** | `869.618 MHz` | `125 kHz` | MeshCore `EU/UK (Narrow)` (`BW 62.5 kHz`) |
+| **`RF MESH DUAL`** | `869.525` + `869.618 MHz` | `125 kHz` | Alternates rapidly between both channels (~6–7 Hz each) |
+
+- **Adaptive noise floor & burst grouping:** Quiet samples gently track each channel's ambient noise floor (EMA). Readings exceeding `floor + margin` (default `+8 dB`, clamped to `-105..-90 dBm`) open a burst, track peak RSSI and hit count, and emit a single consolidated `RF BURST` event once the signal returns to baseline (or at 4s chunks for continuous transmissions). Auto-scan holds off switching channels while a burst is in progress.
+- **Live sparkline UI:** On the `FEED` tab, `RF_WATCH` presets refresh at ~5 Hz and display a scrolling RSSI bar graph (side-by-side in `RF MESH DUAL`) with a dotted threshold line, live floor/peak readouts, and a green `BURST!` highlight.
+- **Alerts & quick access:** Detected bursts emit a higher-pitched buzzer chirp (`2900 Hz`), appear in `FEED` and `NODES` as `RF:869.525` / `RF:869.618`, and log immediately to the microSD CSV. From startup preset `[0]`, press **Joystick Left once** to jump straight to `RF MESH DUAL`, then **Joystick Press** to Hold `[H]` (or send `watch` over USB serial).
+
 ## CSV Log Schema
 ```csv
 uptime_ms,utc_date,utc_time,gps_fix,lat,lon,alt_m,sats,hdop,preset,freq_mhz,sf,bw,sync,proto,pkt_type,node_id,rssi_dbm,snr_db,len_bytes,bat_pct,bat_mv,hex_payload
 ```
+> For `RF` burst rows, `freq_mhz` records the detected channel (`869.525` or `869.618`), `sync` is `RF`, `proto`/`pkt_type` are `RF`/`BURST`, `node_id` is `RF:869.525` or `RF:869.618`, `snr_db` stores dB above the noise floor, `len_bytes` stores burst duration in ms, and `hex_payload` stores `dur=<ms> flr=<dBm> hits=<count>`.
 
 ## Build & Flash (PlatformIO)
 ```bash
