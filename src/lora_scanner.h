@@ -5,7 +5,34 @@ enum class PresetKind : uint8_t {
     LORAWAN,
     MESHCORE,
     MESH_BAND,
-    P2P
+    P2P,
+    RF_WATCH
+};
+
+struct RfChannelWatch {
+    static constexpr uint8_t HIST_LEN = 48;
+
+    const char* freqMhz = "";
+    const char* shortTag = "";    // e.g. "RF:869.525"
+    const char* hint = "";        // e.g. "Mesh EU"
+    int16_t lastRssi = -120;
+    int16_t floorRssi = -112;
+    int16_t floorQ4 = -112 * 16;
+    bool floorInit = false;
+    int16_t peakRssi = -120;
+    uint32_t sampleCount = 0;
+    uint32_t burstCount = 0;
+
+    bool inBurst = false;
+    uint32_t burstStartMs = 0;
+    uint32_t burstLastHighMs = 0;
+    int16_t burstPeakRssi = -120;
+    int16_t burstFloorSnap = -112;
+    uint16_t burstHits = 0;
+
+    int8_t history[HIST_LEN] = {};
+    uint8_t histHead = 0;
+    uint8_t histCount = 0;
 };
 
 struct LoRaPreset {
@@ -90,6 +117,10 @@ public:
     void nextPreset();
     void prevPreset();
     void selectPreset(uint8_t idx);
+    bool selectRfWatch(const char* target); // "dual", "eu"/"869.525", "uk"/"869.618"
+    void setRfMarginDb(uint8_t db);
+    uint8_t rfMarginDb() const { return _rfMarginDb; }
+    void resetRfStats();
     void clearHistory();
     void sendRawAT(const char* cmd, Stream& out);
 
@@ -99,6 +130,11 @@ public:
     const LoRaPreset& preset(uint8_t idx) const;
     const LoRaPreset& currentPreset() const;
     uint8_t currentPresetIndex() const { return _presetIdx; }
+    bool isRfWatchPreset() const;
+    bool isRfDualPreset() const;
+    uint8_t activeRfWatchChannel() const;
+    const RfChannelWatch& rfChannel(uint8_t chIdx) const { return _rfCh[chIdx & 1]; }
+    int16_t rfThreshold(uint8_t chIdx) const;
     bool isPresetSupported(uint8_t idx) const;
     uint32_t presetHits(uint8_t idx) const;
     float dwellProgress() const;
@@ -126,7 +162,13 @@ public:
 
 private:
     bool sendAT(const char* cmd, String& resp, uint32_t timeoutMs = 800, const char* expect = nullptr);
+    bool measureRssiFast(const char* freqMhz, int16_t& outRssi);
     int16_t measureRssi(const char* freqMhz);
+    void initRfChannels();
+    void pollRfWatch();
+    void feedRfSample(uint8_t chIdx, int16_t rssi);
+    void emitRfBurst(uint8_t chIdx);
+    void flushOpenBursts();
     void drainInput();
     bool applyCurrentPreset();
     void handleLine(const String& line);
@@ -167,6 +209,12 @@ private:
 
     uint32_t _presetHits[16] = {0};
     bool _presetSupported[16] = {false};
+
+    // Fast RF Burst / Energy Watcher state (ch 0 = 869.525 MHz, ch 1 = 869.618 MHz)
+    RfChannelWatch _rfCh[2];
+    uint8_t _rfMarginDb = 8;
+    uint32_t _rfLastPollMs = 0;
+    uint8_t _rfDualToggle = 0;
 
     bool _newPacketFlag = false;
     bool _stateChanged = true;

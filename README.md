@@ -14,7 +14,7 @@ A flicker-free, low-power PlatformIO firmware for the **Seeed Wio Terminal** sta
 - **EU868 LoRa & Mesh Discovery (`AT+MODE=TEST` / `RXLRPKT` + `RSSI`):**
   - Auto-scans EU868 **LoRaWAN** channels (`868.1 / 868.3 / 868.5 MHz`, `SF7 / SF9 / SF12`, `BW125`, sync `0x34`), decoding MHDR packet types (`JoinReq`, `UnconfUp`, `ConfUp`, etc.), `DevAddr`, and `FCnt`.
   - Scans **Mesh / Private LoRa** (`869.525 MHz` `SF11 / SF10 / SF7` `BW250` & `868.0 MHz` P2P, sync `0x12`), with MeshCore packet header & `ADVERT` node ID decoding.
-  - Samples live **RF energy (`AT+TEST=RSSI`)** on `869.525 MHz` (Meshtastic EU_868 / MeshCore Wide) and `869.618 MHz` (MeshCore UK Narrow), tracking noise floor & peak RSSI and logging elevated bursts (`>= -98 dBm`).
+  - **Fast RF Burst / Energy Watcher (`RF 869.525`, `RF 869.618`, `RF MESH DUAL`):** Continuously polls `AT+TEST=RSSI` (~12–15 Hz) with an adaptive noise floor, live sparkline meter, burst duration/peak detection, buzzer alert, and CSV logging — reliably detecting **Meshtastic EU_868** (sync word `0x2B`) and **MeshCore UK/EU Narrow** (`BW 62.5 kHz`) transmissions that stock LoRa-E5 AT firmware cannot demodulate directly. Tip: press **Joystick Left once** from startup (or run `watch` over serial) to jump straight to `RF MESH DUAL`, then press Joystick to Hold `[H]`.
   - Deduplicates discovered nodes with hit count, last/best RSSI, SNR, and age.
 - **Flicker-Free Double-Buffered UI:** Full-screen 8-bit `TFT_eSprite` framebuffer (`76.8 KB` RAM) for tear-free updates.
 - **microSD CSV Wardriving Logger:** Auto-creates `/lora_001.csv`, `/lora_002.csv`, … on FAT32 microSD and flushes every packet, RF burst, or manual waypoint immediately with GPS fix, lat/lon/alt/sats/HDOP, RF params, RSSI/SNR, battery, and raw hex payload.
@@ -41,7 +41,7 @@ A flicker-free, low-power PlatformIO firmware for the **Seeed Wio Terminal** sta
 | **Joystick Press** (`SYS`) | Log a manual GPS + RF waypoint (or remount microSD if empty) |
 
 ### USB Serial Console (`115200` baud)
-`status` | `bat` | `lora` | `gps [sleep|wake]` | `sd [list|dump|remount]` | `log` | `eco [on|off]` | `screen [on|off|<sec>]` | `nodes` | `scan` | `hold` | `next` | `prev` | `clear` | `mute` | `at <CMD>`
+`status` | `bat` | `lora` | `gps [sleep|wake]` | `sd [list|dump|remount]` | `log` | `eco [on|off]` | `screen [on|off|<sec>]` | `watch [dual|eu|uk]` | `rfthresh <dB>` | `rfreset` | `nodes` | `scan` | `hold` | `next` | `prev` | `clear` | `mute` | `at <CMD>`
 
 ## CSV Log Schema
 ```csv

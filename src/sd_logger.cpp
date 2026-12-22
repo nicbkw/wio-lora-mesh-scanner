@@ -99,6 +99,10 @@ bool SdLogger::logPacket(const LoRaPacket& pkt, const LoRaPreset& preset,
                          const GnssState& gnss, const BatteryState& bat) {
     if (!_state.mounted) return false;
 
+    const bool isRfPkt = (strcmp(pkt.proto, "RF") == 0);
+    const char* freqCol = (isRfPkt && strncmp(pkt.nodeId, "RF:", 3) == 0) ? (pkt.nodeId + 3) : preset.freqMhz;
+    const char* syncCol = isRfPkt ? "RF" : (preset.netPublic ? "0x34" : "0x12");
+
     char row[320];
     snprintf(row, sizeof(row),
              "%lu,%s,%s,%u,%.6f,%.6f,%.1f,%u,%.1f,%s,%s,%s,%s,%s,%s,%s,%s,%d,%d,%u,%u,%u,%s",
@@ -112,10 +116,10 @@ bool SdLogger::logPacket(const LoRaPacket& pkt, const LoRaPreset& preset,
              gnss.satsUsed,
              gnss.hdop,
              preset.shortName,
-             preset.freqMhz,
+             freqCol,
              preset.sf,
              preset.bw,
-             preset.netPublic ? "0x34" : "0x12",
+             syncCol,
              pkt.proto,
              pkt.pktType,
              pkt.nodeId,

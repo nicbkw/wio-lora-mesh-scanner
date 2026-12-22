@@ -65,7 +65,7 @@ static void printFullStatus() {
                   gUI.autoSleepSec(),
                   gLoRa.isEcoMode() ? "ECO" : "NORM",
                   gGnss.isSleeping() ? "SLEEP" : "ON");
-    Serial.println("Commands: status | bat | lora | gps [sleep|wake] | sd [list|dump|remount] | log | eco [on|off] | screen [on|off|<sec>] | nodes | scan | hold | next | prev | clear | mute | at <CMD>");
+    Serial.println("Commands: status | bat | lora | gps [sleep|wake] | sd [list|dump|remount] | log | eco [on|off] | screen [on|off|<sec>] | watch [dual|eu|uk] | rfthresh <dB> | rfreset | nodes | scan | hold | next | prev | clear | mute | at <CMD>");
     Serial.println("========================================");
 }
 
@@ -136,6 +136,28 @@ static void handleSerialCommand(String cmd) {
                                gGnss.state(), gBattery.state(), "");
         gGnss.resume();
         Serial.println(ok ? "Waypoint logged to microSD." : "Waypoint log failed (no microSD mounted).");
+    } else if (cmd.equalsIgnoreCase("watch") || cmd.startsWith("watch ") || cmd.startsWith("WATCH ")) {
+        String arg = (cmd.length() > 6) ? cmd.substring(6) : "dual";
+        arg.trim();
+        if (gLoRa.selectRfWatch(arg.c_str())) {
+            Serial.printf("Locked RF Burst Watch on [%u] %s (margin +%udB above floor).\r\n",
+                          gLoRa.currentPresetIndex(), gLoRa.currentPreset().shortName,
+                          static_cast<unsigned>(gLoRa.rfMarginDb()));
+        } else {
+            Serial.println("Failed to select RF Watch preset.");
+        }
+    } else if (cmd.startsWith("rfthresh ") || cmd.startsWith("RFTHRESH ")) {
+        int db = cmd.substring(9).toInt();
+        if (db < 4) db = 4;
+        if (db > 30) db = 30;
+        gLoRa.setRfMarginDb(static_cast<uint8_t>(db));
+        Serial.printf("RF burst margin set to +%udB above noise floor (.525 th=%d, .618 th=%d).\r\n",
+                      static_cast<unsigned>(gLoRa.rfMarginDb()),
+                      static_cast<int>(gLoRa.rfThreshold(0)),
+                      static_cast<int>(gLoRa.rfThreshold(1)));
+    } else if (cmd.equalsIgnoreCase("rfreset")) {
+        gLoRa.resetRfStats();
+        Serial.println("Reset RF Watch floor, peak & burst stats.");
     } else if (cmd.equalsIgnoreCase("nodes")) {
         gLoRa.printNodes(Serial);
     } else if (cmd.equalsIgnoreCase("scan")) {
@@ -228,7 +250,8 @@ void loop() {
     gLoRa.loop();
 
     if (gLoRa.consumePacketFlag()) {
-        beepShort(2400, 35);
+        bool isRf = (gLoRa.packetCount() > 0 && strcmp(gLoRa.packetNewest(0).proto, "RF") == 0);
+        beepShort(isRf ? 2900 : 2400, isRf ? 45 : 35);
         if (gSd.state().mounted && gLoRa.packetCount() > 0) {
             const LoRaPacket& pkt = gLoRa.packetNewest(0);
             const LoRaPreset& preset = gLoRa.preset(pkt.presetIdx);
@@ -239,8 +262,8 @@ void loop() {
         gUI.render(gBattery, gLoRa, gGnss, gSd, true);
     }
 
-    // Log elevated RF energy bursts on UK/EU Mesh frequencies (> -98 dBm) at most every 5s
-    if (gSd.state().mounted && gLoRa.info().detected && (millis() - gLastBurstLogMs) > 5000) {
+    // Legacy fallback RF burst check on non-RF_WATCH presets (RF_WATCH logs bursts directly via consumePacketFlag)
+    if (gSd.state().mounted && gLoRa.info().detected && !gLoRa.isRfWatchPreset() && (millis() - gLastBurstLogMs) > 5000) {
         const LoRaInfo& li = gLoRa.info();
         if (li.meshEuRssi >= -98 || li.meshUkRssi >= -98) {
             gLastBurstLogMs = millis();

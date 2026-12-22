@@ -16,6 +16,10 @@ static const LoRaPreset kPresets[] = {
     {"MESH 869.5 SF7", "Mesh 869.525 SF7/250",  "869.525", "SF7",  "250",  16, 16, false, 5000, PresetKind::MESH_BAND},
     // Generic EU868 P2P
     {"P2P 868.0 SF7", "LoRa P2P 868.0 SF7/125", "868.0",   "SF7",  "125",  8,  8, false, 5000, PresetKind::P2P},
+    // Fast RF Energy / Burst Watchers (catches Meshtastic 0x2B & MeshCore Narrow BW62.5 via rapid AT+TEST=RSSI)
+    {"RF 869.525",    "RF Burst 869.525 MeshEU","869.525", "RSSI", "250", 16, 16, false, 6000, PresetKind::RF_WATCH},
+    {"RF 869.618",    "RF Burst 869.618 MC-UK", "869.618", "RSSI", "125", 16, 16, false, 6000, PresetKind::RF_WATCH},
+    {"RF MESH DUAL",  "RF Dual .525 + .618",    "DUAL",    "RSSI", "125", 16, 16, false, 8000, PresetKind::RF_WATCH},
 };
 
 static constexpr uint8_t kPresetCount = sizeof(kPresets) / sizeof(kPresets[0]);
@@ -98,6 +102,7 @@ bool LoRaScanner::sendAT(const char* cmd, String& resp, uint32_t timeoutMs, cons
 bool LoRaScanner::begin(Stream* logOut) {
     _log = logOut;
     _info = LoRaInfo{};
+    initRfChannels();
 
     const uint32_t bauds[] = {9600, 115200};
     String resp;
@@ -175,10 +180,30 @@ bool LoRaScanner::begin(Stream* logOut) {
     }
 
     // Baseline RF energy check on UK/EU Mesh channels (869.618 & 869.525 MHz)
-    _info.meshUkRssi = measureRssi("869.618");
-    _info.meshUkPeakRssi = _info.meshUkRssi;
-    _info.meshEuRssi = measureRssi("869.525");
-    _info.meshEuPeakRssi = _info.meshEuRssi;
+    int16_t euRssi = -120;
+    if (measureRssiFast("869.525", euRssi)) {
+        _info.meshEuRssi = euRssi;
+        _info.meshEuPeakRssi = euRssi;
+        _rfCh[0].lastRssi = euRssi;
+        _rfCh[0].peakRssi = euRssi;
+        if (euRssi <= -95) {
+            _rfCh[0].floorRssi = euRssi;
+            _rfCh[0].floorQ4 = euRssi * 16;
+            _rfCh[0].floorInit = true;
+        }
+    }
+    int16_t ukRssi = -120;
+    if (measureRssiFast("869.618", ukRssi)) {
+        _info.meshUkRssi = ukRssi;
+        _info.meshUkPeakRssi = ukRssi;
+        _rfCh[1].lastRssi = ukRssi;
+        _rfCh[1].peakRssi = ukRssi;
+        if (ukRssi <= -95) {
+            _rfCh[1].floorRssi = ukRssi;
+            _rfCh[1].floorQ4 = ukRssi * 16;
+            _rfCh[1].floorInit = true;
+        }
+    }
 
     _presetIdx = findNextSupported(0, 1);
     applyCurrentPreset();
@@ -186,17 +211,134 @@ bool LoRaScanner::begin(Stream* logOut) {
     return true;
 }
 
-int16_t LoRaScanner::measureRssi(const char* freqMhz) {
+void LoRaScanner::initRfChannels() {
+    _rfCh[0] = RfChannelWatch{};
+    _rfCh[0].freqMhz = "869.525";
+    _rfCh[0].shortTag = "RF:869.525";
+    _rfCh[0].hint = "MeshEU";
+    for (uint8_t i = 0; i < RfChannelWatch::HIST_LEN; ++i) _rfCh[0].history[i] = -120;
+
+    _rfCh[1] = RfChannelWatch{};
+    _rfCh[1].freqMhz = "869.618";
+    _rfCh[1].shortTag = "RF:869.618";
+    _rfCh[1].hint = "MC-UK";
+    for (uint8_t i = 0; i < RfChannelWatch::HIST_LEN; ++i) _rfCh[1].history[i] = -120;
+}
+
+bool LoRaScanner::measureRssiFast(const char* freqMhz, int16_t& outRssi) {
     char cmd[48];
     snprintf(cmd, sizeof(cmd), "AT+TEST=RSSI,%s,1", freqMhz);
-    String resp;
-    if (sendAT(cmd, resp, 600, "+TEST: RSSI")) {
-        int idx = resp.indexOf("RSSI,");
-        if (idx >= 0) {
-            return static_cast<int16_t>(resp.substring(idx + 5).toInt());
+
+    if (_beforeAt) _beforeAt();
+    drainInput();
+    Serial1.print(cmd);
+    Serial1.print("\r\n");
+    Serial1.flush();
+
+    char lineBuf[80];
+    size_t pos = 0;
+    bool ok = false;
+    uint32_t start = millis();
+
+    while (millis() - start < 260) {
+        while (Serial1.available()) {
+            char c = static_cast<char>(Serial1.read());
+            if (c == '\r') continue;
+            if (c == '\n') {
+                lineBuf[pos] = '\0';
+                const char* p = strstr(lineBuf, "RSSI,");
+                if (!p) p = strstr(lineBuf, "RSSI:");
+                if (p) {
+                    p += 5;
+                    while (*p == ' ') p++;
+                    char* endPtr = nullptr;
+                    long val = strtol(p, &endPtr, 10);
+                    if (endPtr != p && val >= -140 && val <= 15) {
+                        outRssi = static_cast<int16_t>(val);
+                        ok = true;
+                        break;
+                    }
+                }
+                pos = 0;
+            } else if (pos + 1 < sizeof(lineBuf)) {
+                lineBuf[pos++] = c;
+            }
+        }
+        if (ok) break;
+        delay(1);
+    }
+
+    if (_afterAt) _afterAt();
+    return ok;
+}
+
+int16_t LoRaScanner::measureRssi(const char* freqMhz) {
+    int16_t val = -120;
+    if (measureRssiFast(freqMhz, val)) return val;
+    return -120;
+}
+
+bool LoRaScanner::isRfWatchPreset() const {
+    return kPresets[_presetIdx].kind == PresetKind::RF_WATCH;
+}
+
+bool LoRaScanner::isRfDualPreset() const {
+    return isRfWatchPreset() && strcmp(kPresets[_presetIdx].freqMhz, "DUAL") == 0;
+}
+
+uint8_t LoRaScanner::activeRfWatchChannel() const {
+    if (strcmp(kPresets[_presetIdx].freqMhz, "869.618") == 0) return 1;
+    return 0;
+}
+
+int16_t LoRaScanner::rfThreshold(uint8_t chIdx) const {
+    const RfChannelWatch& ch = _rfCh[chIdx & 1];
+    int16_t th = ch.floorRssi + static_cast<int16_t>(_rfMarginDb);
+    if (th < -105) th = -105;
+    if (th > -90) th = -90;
+    return th;
+}
+
+void LoRaScanner::setRfMarginDb(uint8_t db) {
+    if (db < 4) db = 4;
+    if (db > 30) db = 30;
+    _rfMarginDb = db;
+    _stateChanged = true;
+}
+
+void LoRaScanner::resetRfStats() {
+    for (uint8_t i = 0; i < 2; ++i) {
+        _rfCh[i].peakRssi = _rfCh[i].lastRssi;
+        _rfCh[i].floorInit = false;
+        _rfCh[i].inBurst = false;
+        _rfCh[i].burstCount = 0;
+        _rfCh[i].sampleCount = 0;
+        _rfCh[i].histHead = 0;
+        _rfCh[i].histCount = 0;
+        for (uint8_t j = 0; j < RfChannelWatch::HIST_LEN; ++j) _rfCh[i].history[j] = -120;
+    }
+    _info.meshEuPeakRssi = _info.meshEuRssi;
+    _info.meshUkPeakRssi = _info.meshUkRssi;
+    _stateChanged = true;
+}
+
+bool LoRaScanner::selectRfWatch(const char* target) {
+    const char* wantFreq = "DUAL";
+    if (target && target[0]) {
+        if (strcasecmp(target, "eu") == 0 || strcmp(target, "869.525") == 0) {
+            wantFreq = "869.525";
+        } else if (strcasecmp(target, "uk") == 0 || strcmp(target, "869.618") == 0) {
+            wantFreq = "869.618";
         }
     }
-    return -120;
+    for (uint8_t i = 0; i < kPresetCount; ++i) {
+        if (kPresets[i].kind == PresetKind::RF_WATCH && strcmp(kPresets[i].freqMhz, wantFreq) == 0) {
+            setAutoScan(false);
+            selectPreset(i);
+            return true;
+        }
+    }
+    return false;
 }
 
 uint8_t LoRaScanner::presetCount() const {
@@ -231,17 +373,42 @@ uint8_t LoRaScanner::findNextSupported(uint8_t startIdx, int8_t dir) const {
 bool LoRaScanner::applyCurrentPreset() {
     if (!_info.detected || !_info.testModeOk) return false;
 
+    flushOpenBursts();
+
     const LoRaPreset& p = kPresets[_presetIdx];
+    String resp;
+    _info.rxActive = false;
+    _hasPendingMeta = false;
+    _rxLine = "";
+
+    if (p.kind == PresetKind::RF_WATCH) {
+        // Configure front-end filter BW (250 kHz for Mesh EU 869.525, 125 kHz for UK Narrow / Dual selectivity)
+        const char* cfgFreq = (strcmp(p.freqMhz, "869.618") == 0) ? "869.618" : "869.525";
+        char cmd[96];
+        snprintf(cmd, sizeof(cmd), "AT+TEST=RFCFG,%s,SF11,%s,16,16,14,ON,OFF,OFF", cfgFreq, p.bw);
+        if (!sendAT(cmd, resp, 800, "+TEST: RFCFG")) {
+            snprintf(_info.lastError, sizeof(_info.lastError), "RFCFG err on %s", p.shortName);
+            _info.rfCfgOk = false;
+            _stateChanged = true;
+            return false;
+        }
+        _info.rfCfgOk = true;
+        _info.rxActive = true;
+        _info.lastError[0] = '\0';
+        _presetStartMs = millis();
+        _dwellExtraMs = 0;
+        _rfLastPollMs = 0;
+        _rfDualToggle = 0;
+        pollRfWatch();
+        _stateChanged = true;
+        return true;
+    }
+
     char cmd[96];
     snprintf(cmd, sizeof(cmd),
              "AT+TEST=RFCFG,%s,%s,%s,%u,%u,14,ON,OFF,%s",
              p.freqMhz, p.sf, p.bw, p.txPr, p.rxPr,
              p.netPublic ? "ON" : "OFF");
-
-    String resp;
-    _info.rxActive = false;
-    _hasPendingMeta = false;
-    _rxLine = "";
 
     if (!sendAT(cmd, resp, 800, "+TEST: RFCFG")) {
         snprintf(_info.lastError, sizeof(_info.lastError), "RFCFG err on %s", p.shortName);
@@ -357,6 +524,153 @@ float LoRaScanner::dwellProgress() const {
     return static_cast<float>(elapsed) / static_cast<float>(target);
 }
 
+void LoRaScanner::pollRfWatch() {
+    uint8_t chIdx = 0;
+    if (isRfDualPreset()) {
+        chIdx = _rfDualToggle & 1;
+        _rfDualToggle ^= 1;
+    } else {
+        chIdx = activeRfWatchChannel();
+    }
+
+    int16_t rssi = -120;
+    if (measureRssiFast(_rfCh[chIdx].freqMhz, rssi)) {
+        feedRfSample(chIdx, rssi);
+    }
+    _rfLastPollMs = millis();
+}
+
+void LoRaScanner::feedRfSample(uint8_t chIdx, int16_t rssi) {
+    RfChannelWatch& ch = _rfCh[chIdx & 1];
+    uint32_t now = millis();
+
+    ch.lastRssi = rssi;
+    ch.sampleCount++;
+    if (rssi > ch.peakRssi) ch.peakRssi = rssi;
+
+    _info.lastChannelRssi = rssi;
+    if (chIdx == 0) {
+        _info.meshEuRssi = rssi;
+        if (rssi > _info.meshEuPeakRssi) _info.meshEuPeakRssi = rssi;
+    } else {
+        _info.meshUkRssi = rssi;
+        if (rssi > _info.meshUkPeakRssi) _info.meshUkPeakRssi = rssi;
+    }
+
+    int16_t clamped = rssi;
+    if (clamped < -125) clamped = -125;
+    if (clamped > 0) clamped = 0;
+    ch.history[ch.histHead] = static_cast<int8_t>(clamped);
+    ch.histHead = (ch.histHead + 1) % RfChannelWatch::HIST_LEN;
+    if (ch.histCount < RfChannelWatch::HIST_LEN) ch.histCount++;
+
+    if (!ch.floorInit) {
+        int16_t initFloor = (rssi <= -95) ? rssi : -110;
+        ch.floorRssi = initFloor;
+        ch.floorQ4 = initFloor * 16;
+        ch.floorInit = true;
+    }
+
+    int16_t threshold = rfThreshold(chIdx);
+    bool isHigh = (rssi >= threshold);
+
+    if (isHigh) {
+        if (!ch.inBurst) {
+            ch.inBurst = true;
+            ch.burstStartMs = now;
+            ch.burstLastHighMs = now;
+            ch.burstPeakRssi = rssi;
+            ch.burstFloorSnap = ch.floorRssi;
+            ch.burstHits = 1;
+            _stateChanged = true;
+        } else {
+            ch.burstLastHighMs = now;
+            ch.burstHits++;
+            if (rssi > ch.burstPeakRssi) ch.burstPeakRssi = rssi;
+            // Cap a continuous carrier/burst chunk at 4s so we still report promptly
+            if (now - ch.burstStartMs >= 4000) {
+                emitRfBurst(chIdx);
+                ch.inBurst = false;
+            }
+        }
+    } else {
+        if (ch.inBurst && (now - ch.burstLastHighMs >= 220)) {
+            emitRfBurst(chIdx);
+            ch.inBurst = false;
+        }
+        // Gently track ambient noise floor on quiet samples
+        if (rssi < threshold - 2) {
+            ch.floorQ4 += ((rssi * 16) - ch.floorQ4) / 16;
+            if (ch.floorQ4 < -122 * 16) ch.floorQ4 = -122 * 16;
+            if (ch.floorQ4 > -94 * 16) ch.floorQ4 = -94 * 16;
+            ch.floorRssi = ch.floorQ4 / 16;
+        }
+    }
+}
+
+void LoRaScanner::emitRfBurst(uint8_t chIdx) {
+    RfChannelWatch& ch = _rfCh[chIdx & 1];
+    uint32_t dur = (ch.burstLastHighMs >= ch.burstStartMs)
+                       ? (ch.burstLastHighMs - ch.burstStartMs + 65)
+                       : 65;
+    if (dur > 60000) dur = 60000;
+    int16_t delta = ch.burstPeakRssi - ch.burstFloorSnap;
+    if (delta < 0) delta = 0;
+    if (delta > 127) delta = 127;
+
+    LoRaPacket pkt{};
+    pkt.timestampMs = millis();
+    pkt.presetIdx = _presetIdx;
+    pkt.rssi = ch.burstPeakRssi;
+    pkt.snr = static_cast<int8_t>(delta); // dB above ambient noise floor
+    pkt.len = static_cast<uint16_t>(dur); // Burst duration in ms for RF proto
+    strncpy(pkt.proto, "RF", sizeof(pkt.proto) - 1);
+    strncpy(pkt.pktType, "BURST", sizeof(pkt.pktType) - 1);
+    strncpy(pkt.nodeId, ch.shortTag, sizeof(pkt.nodeId) - 1);
+    snprintf(pkt.preview, sizeof(pkt.preview), "+%ddB %lums",
+             static_cast<int>(delta), static_cast<unsigned long>(dur));
+    snprintf(pkt.rawHex, sizeof(pkt.rawHex), "dur=%lums flr=%d hits=%u",
+             static_cast<unsigned long>(dur), static_cast<int>(ch.burstFloorSnap),
+             static_cast<unsigned>(ch.burstHits));
+
+    char extra[20];
+    snprintf(extra, sizeof(extra), "+%ddB %lums",
+             static_cast<int>(delta), static_cast<unsigned long>(dur));
+
+    _packets[_packetHead] = pkt;
+    _packetHead = (_packetHead + 1) % MAX_PACKETS;
+    if (_packetCount < MAX_PACKETS) _packetCount++;
+    _totalPackets++;
+    _presetHits[_presetIdx]++;
+    ch.burstCount++;
+
+    upsertNode(pkt, extra);
+
+    if (_autoScan && _dwellExtraMs < 10000) {
+        _dwellExtraMs += 5000;
+    }
+
+    _newPacketFlag = true;
+    _stateChanged = true;
+
+    if (_log) {
+        _log->printf("[RF BURST #%lu] %s MHz (%s) PEAK=%ddBm (+%ddB over flr %ddBm) DUR=%lums HITS=%u\r\n",
+                     static_cast<unsigned long>(_totalPackets),
+                     ch.freqMhz, ch.hint,
+                     pkt.rssi, static_cast<int>(delta), static_cast<int>(ch.burstFloorSnap),
+                     static_cast<unsigned long>(dur), static_cast<unsigned>(ch.burstHits));
+    }
+}
+
+void LoRaScanner::flushOpenBursts() {
+    for (uint8_t i = 0; i < 2; ++i) {
+        if (_rfCh[i].inBurst) {
+            emitRfBurst(i);
+            _rfCh[i].inBurst = false;
+        }
+    }
+}
+
 void LoRaScanner::loop() {
     if (!_info.detected) return;
 
@@ -373,24 +687,41 @@ void LoRaScanner::loop() {
 
     if (!_info.rxActive) return;
 
-    while (Serial1.available()) {
-        char c = static_cast<char>(Serial1.read());
-        if (c == '\r') continue;
-        if (c == '\n') {
-            if (_rxLine.length() > 0) {
-                handleLine(_rxLine);
-                _rxLine = "";
+    if (isRfWatchPreset()) {
+        uint32_t now = millis();
+        if (now - _rfLastPollMs >= 65) {
+            pollRfWatch();
+        }
+        // Finalize any burst whose tail has gone quiet (helpful in DUAL mode too)
+        for (uint8_t i = 0; i < 2; ++i) {
+            if (_rfCh[i].inBurst && (millis() - _rfCh[i].burstLastHighMs >= 320)) {
+                emitRfBurst(i);
+                _rfCh[i].inBurst = false;
             }
-        } else if (_rxLine.length() < 320) {
-            _rxLine += c;
+        }
+    } else {
+        while (Serial1.available()) {
+            char c = static_cast<char>(Serial1.read());
+            if (c == '\r') continue;
+            if (c == '\n') {
+                if (_rxLine.length() > 0) {
+                    handleLine(_rxLine);
+                    _rxLine = "";
+                }
+            } else if (_rxLine.length() < 320) {
+                _rxLine += c;
+            }
         }
     }
 
     if (_autoScan) {
+        // Don't hop away right in the middle of an active RF burst
+        bool busyBurst = isRfWatchPreset() && (_rfCh[0].inBurst || _rfCh[1].inBurst);
         uint32_t dwell = _ecoMode ? 3500UL : static_cast<uint32_t>(kPresets[_presetIdx].dwellMs);
         uint32_t target = dwell + _dwellExtraMs;
-        if (millis() - _presetStartMs >= target) {
+        if (!busyBurst && (millis() - _presetStartMs >= target)) {
             if (_ecoMode) {
+                flushOpenBursts();
                 // Duty-cycle: put LoRa-E5 into low-power sleep for 6s between listen windows
                 String resp;
                 sendAT("AT+LOWPOWER", resp, 400, nullptr);
@@ -662,13 +993,17 @@ void LoRaScanner::printReport(Stream& out) const {
                _info.rxActive ? "LISTENING" : "IDLE");
     out.printf("BW 62.5k:  %s (MeshCore UK Narrow)\r\n",
                _info.bw62Supported ? "SUPPORTED" : "NOT SUPPORTED (RSSI energy scan active)");
-    out.printf("Mesh RF:   869.525=%ddBm(pk %d) | 869.618=%ddBm(pk %d)\r\n",
-               _info.meshEuRssi, _info.meshEuPeakRssi,
-               _info.meshUkRssi, _info.meshUkPeakRssi);
+    out.printf("Mesh RF:   869.525=%ddBm(flr %d pk %d th %d) | 869.618=%ddBm(flr %d pk %d th %d)\r\n",
+               _info.meshEuRssi, _rfCh[0].floorRssi, _info.meshEuPeakRssi, rfThreshold(0),
+               _info.meshUkRssi, _rfCh[1].floorRssi, _info.meshUkPeakRssi, rfThreshold(1));
+    out.printf("RF Margin: +%udB above floor (bursts: .525=%lu, .618=%lu)\r\n",
+               static_cast<unsigned>(_rfMarginDb),
+               static_cast<unsigned long>(_rfCh[0].burstCount),
+               static_cast<unsigned long>(_rfCh[1].burstCount));
     const LoRaPreset& p = kPresets[_presetIdx];
     out.printf("Channel:   [%u] %s (%s MHz %s BW%s %s) [%s%s]\r\n",
                _presetIdx, p.shortName, p.freqMhz, p.sf, p.bw,
-               p.netPublic ? "Sync 0x34" : "Sync 0x12",
+               p.kind == PresetKind::RF_WATCH ? "RF-ENERGY" : (p.netPublic ? "Sync 0x34" : "Sync 0x12"),
                _autoScan ? "AUTO-SCAN" : "HOLD",
                _ecoMode ? " ECO" : "");
     out.printf("Activity:  %lu packets, %u unique nodes\r\n",

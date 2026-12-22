@@ -36,6 +36,7 @@ private:
     void drawHeader(const BatteryMonitor& bat, const LoRaScanner& lora);
     void drawFooter(const LoRaScanner& lora, const SdLogger& sd);
     void drawActivityTab(const LoRaScanner& lora);
+    void drawRfSparkline(int x, int y, int w, int h, const RfChannelWatch& ch, int16_t threshold);
     void drawNodesTab(const LoRaScanner& lora);
     void drawStatusTab(const BatteryMonitor& bat, const LoRaScanner& lora, const GnssMonitor& gnss, const SdLogger& sd);
     uint16_t rssiColor(int16_t rssi) const;

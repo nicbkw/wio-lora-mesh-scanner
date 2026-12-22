@@ -199,6 +199,75 @@ void AppUI::drawFooter(const LoRaScanner& lora, const SdLogger& sd) {
     _spr.setTextDatum(TL_DATUM);
 }
 
+void AppUI::drawRfSparkline(int x, int y, int w, int h, const RfChannelWatch& ch, int16_t threshold) {
+    uint16_t borderCol = ch.inBurst ? COL_GOOD : COL_BORDER;
+    _spr.fillRoundRect(x, y, w, h, 3, COL_CARD);
+    _spr.drawRoundRect(x, y, w, h, 3, borderCol);
+
+    // Top mini-header inside sparkline box
+    _spr.setTextSize(1);
+    char lbl[32];
+    snprintf(lbl, sizeof(lbl), "%s %ddB", ch.freqMhz, static_cast<int>(ch.lastRssi));
+    _spr.setTextColor(ch.inBurst ? COL_GOOD : TFT_WHITE, COL_CARD);
+    _spr.drawString(lbl, x + 4, y + 3);
+
+    _spr.setTextDatum(TR_DATUM);
+    if (ch.inBurst) {
+        _spr.setTextColor(COL_GOOD, COL_CARD);
+        _spr.drawString("BURST!", x + w - 4, y + 3);
+    } else {
+        char pk[20];
+        snprintf(pk, sizeof(pk), "pk%d", static_cast<int>(ch.peakRssi));
+        _spr.setTextColor(COL_MUTED, COL_CARD);
+        _spr.drawString(pk, x + w - 4, y + 3);
+    }
+    _spr.setTextDatum(TL_DATUM);
+
+    // Plot area: map RSSI [-122 .. -40] dBm -> [0 .. plotH]
+    const int plotX = x + 4;
+    const int plotY = y + 13;
+    const int plotW = w - 8;
+    const int plotH = h - 16;
+    if (plotW <= 4 || plotH <= 4) return;
+
+    auto rssiToH = [&](int16_t r) -> int {
+        int clamped = r;
+        if (clamped < -122) clamped = -122;
+        if (clamped > -40) clamped = -40;
+        return ((clamped + 122) * plotH) / 82;
+    };
+
+    // Draw bars from oldest to newest
+    const int barStep = (plotW >= 240) ? 6 : 4;
+    const int barW = barStep - 1;
+    int maxBars = plotW / barStep;
+    if (maxBars > RfChannelWatch::HIST_LEN) maxBars = RfChannelWatch::HIST_LEN;
+    int count = ch.histCount < maxBars ? ch.histCount : maxBars;
+
+    for (int i = 0; i < count; ++i) {
+        // Oldest of the visible slice first
+        int histIdx = static_cast<int>(ch.histHead) - count + i;
+        while (histIdx < 0) histIdx += RfChannelWatch::HIST_LEN;
+        histIdx %= RfChannelWatch::HIST_LEN;
+        int16_t val = ch.history[histIdx];
+        int bh = rssiToH(val);
+        if (bh < 1) bh = 1;
+        int bx = plotX + (maxBars - count + i) * barStep;
+        int by = plotY + plotH - bh;
+        uint16_t col = (val >= threshold) ? COL_GOOD : rssiColor(val);
+        _spr.fillRect(bx, by, barW, bh, col);
+    }
+
+    // Horizontal threshold guide line (dotted)
+    int thH = rssiToH(threshold);
+    int thY = plotY + plotH - thH;
+    if (thY >= plotY && thY < plotY + plotH) {
+        for (int dx = 0; dx < plotW; dx += 4) {
+            _spr.drawFastHLine(plotX + dx, thY, 2, COL_WARN);
+        }
+    }
+}
+
 void AppUI::drawActivityTab(const LoRaScanner& lora) {
     _spr.fillRect(0, BODY_Y, SCREEN_W, BODY_H, COL_BG);
 
@@ -216,18 +285,43 @@ void AppUI::drawActivityTab(const LoRaScanner& lora) {
     }
 
     const LoRaPreset& p = lora.currentPreset();
+    const bool isRfWatch = lora.isRfWatchPreset();
     char line1[56];
-    snprintf(line1, sizeof(line1), "%s MHz  %s  BW%s  Sync:%s",
-             p.freqMhz, p.sf, p.bw, p.netPublic ? "0x34" : "0x12");
-    _spr.setTextColor(COL_ACCENT, COL_CARD);
-    _spr.drawString(line1, 10, y + 5);
-
     char line2[56];
-    snprintf(line2, sizeof(line2), "Mode:%s RF:%ddBm Pkts:%lu N:%u",
-             lora.isAutoScan() ? "SCAN" : "HOLD",
-             lora.info().lastChannelRssi,
-             static_cast<unsigned long>(lora.totalPackets()),
-             lora.nodeCount());
+
+    if (isRfWatch) {
+        if (lora.isRfDualPreset()) {
+            const RfChannelWatch& eu = lora.rfChannel(0);
+            const RfChannelWatch& uk = lora.rfChannel(1);
+            snprintf(line1, sizeof(line1), "RF WATCH  869.525 + 869.618  +%udB",
+                     static_cast<unsigned>(lora.rfMarginDb()));
+            snprintf(line2, sizeof(line2), "Flr:%d/%d  Bursts:%lu/%lu  %s",
+                     static_cast<int>(eu.floorRssi), static_cast<int>(uk.floorRssi),
+                     static_cast<unsigned long>(eu.burstCount),
+                     static_cast<unsigned long>(uk.burstCount),
+                     lora.isAutoScan() ? "SCAN" : "HOLD");
+        } else {
+            uint8_t chIdx = lora.activeRfWatchChannel();
+            const RfChannelWatch& ch = lora.rfChannel(chIdx);
+            snprintf(line1, sizeof(line1), "RF WATCH  %s MHz (%s)  Th:%d",
+                     ch.freqMhz, ch.hint, static_cast<int>(lora.rfThreshold(chIdx)));
+            snprintf(line2, sizeof(line2), "Now:%d Flr:%d Pk:%d B:%lu %s",
+                     static_cast<int>(ch.lastRssi), static_cast<int>(ch.floorRssi),
+                     static_cast<int>(ch.peakRssi), static_cast<unsigned long>(ch.burstCount),
+                     lora.isAutoScan() ? "SCAN" : "HOLD");
+        }
+    } else {
+        snprintf(line1, sizeof(line1), "%s MHz  %s  BW%s  Sync:%s",
+                 p.freqMhz, p.sf, p.bw, p.netPublic ? "0x34" : "0x12");
+        snprintf(line2, sizeof(line2), "Mode:%s RF:%ddBm Pkts:%lu N:%u",
+                 lora.isAutoScan() ? "SCAN" : "HOLD",
+                 lora.info().lastChannelRssi,
+                 static_cast<unsigned long>(lora.totalPackets()),
+                 lora.nodeCount());
+    }
+
+    _spr.setTextColor(isRfWatch ? COL_WARN : COL_ACCENT, COL_CARD);
+    _spr.drawString(line1, 10, y + 5);
     _spr.setTextColor(TFT_WHITE, COL_CARD);
     _spr.drawString(line2, 10, y + 18);
 
@@ -236,30 +330,50 @@ void AppUI::drawActivityTab(const LoRaScanner& lora) {
     _spr.drawFastHLine(barX, barY, barW, COL_BORDER);
     if (lora.isAutoScan()) {
         int pw = static_cast<int>(lora.dwellProgress() * barW);
-        if (pw > 0) _spr.fillRect(barX, barY, pw, 2, COL_ACCENT);
+        if (pw > 0) _spr.fillRect(barX, barY, pw, 2, isRfWatch ? COL_WARN : COL_ACCENT);
     } else {
         _spr.fillRect(barX, barY, barW, 2, COL_GOOD);
     }
 
     int listY = y + 40;
+    if (isRfWatch) {
+        const int meterH = 38;
+        if (lora.isRfDualPreset()) {
+            const int halfW = (SCREEN_W - 12) / 2;
+            drawRfSparkline(4, y + 37, halfW, meterH, lora.rfChannel(0), lora.rfThreshold(0));
+            drawRfSparkline(4 + halfW + 4, y + 37, halfW, meterH, lora.rfChannel(1), lora.rfThreshold(1));
+        } else {
+            uint8_t chIdx = lora.activeRfWatchChannel();
+            drawRfSparkline(4, y + 37, SCREEN_W - 8, meterH, lora.rfChannel(chIdx), lora.rfThreshold(chIdx));
+        }
+        listY = y + 37 + meterH + 4;
+    }
+
     if (lora.packetCount() == 0) {
         _spr.setTextDatum(MC_DATUM);
         _spr.setTextColor(COL_MUTED, COL_BG);
-        _spr.drawString("Listening for LoRa / Mesh packets...", SCREEN_W / 2, listY + 45, 2);
-        _spr.setTextColor(COL_BORDER, COL_BG);
-        _spr.drawString("EU868 LoRaWAN + Mesh 869.525/869.618", SCREEN_W / 2, listY + 72);
-        _spr.drawString("Joystick </> picks channel, Press Holds", SCREEN_W / 2, listY + 90);
+        if (isRfWatch) {
+            _spr.drawString("Watching live RF bursts...", SCREEN_W / 2, listY + 28, 2);
+            _spr.setTextColor(COL_BORDER, COL_BG);
+            _spr.drawString("Catches Meshtastic 0x2B & MeshCore Narrow", SCREEN_W / 2, listY + 52);
+            _spr.drawString("Press Joystick to Hold on RF Watch", SCREEN_W / 2, listY + 68);
+        } else {
+            _spr.drawString("Listening for LoRa / Mesh packets...", SCREEN_W / 2, listY + 45, 2);
+            _spr.setTextColor(COL_BORDER, COL_BG);
+            _spr.drawString("EU868 LoRaWAN + Mesh + RF Burst Watch", SCREEN_W / 2, listY + 72);
+            _spr.drawString("Joystick </> picks channel, Press Holds", SCREEN_W / 2, listY + 90);
+        }
         _spr.setTextDatum(TL_DATUM);
         return;
     }
 
     _spr.setTextColor(COL_MUTED, COL_BG);
-    _spr.drawString("AGE  PR  TYPE     NODE/ID      RSSI SNR", 6, listY);
+    _spr.drawString("AGE  PR  TYPE     NODE/ID      RSSI +dB", 6, listY);
     _spr.drawFastHLine(4, listY + 10, SCREEN_W - 8, COL_BORDER);
 
     int rowY = listY + 14;
-    const int rowH = 19;
-    const int maxRows = 7;
+    const int rowH = isRfWatch ? 18 : 19;
+    const int maxRows = isRfWatch ? 5 : 7;
     uint32_t now = millis();
     uint8_t count = lora.packetCount();
     if (_scroll >= count) _scroll = count > 0 ? count - 1 : 0;
@@ -279,8 +393,10 @@ void AppUI::drawActivityTab(const LoRaScanner& lora) {
         _spr.setTextColor(COL_MUTED, rowBg);
         _spr.drawString(ageBuf, 6, rowY + 1);
 
+        bool isRfPkt = (strcmp(pkt.proto, "RF") == 0);
         uint16_t pcol = (strcmp(pkt.proto, "LW") == 0) ? COL_ACCENT :
-                        (strcmp(pkt.proto, "MC") == 0 ? COL_GOOD : TFT_YELLOW);
+                        (strcmp(pkt.proto, "MC") == 0 ? COL_GOOD :
+                        (isRfPkt ? COL_WARN : TFT_YELLOW));
         _spr.setTextColor(pcol, rowBg);
         _spr.drawString(pkt.proto, 32, rowY + 1);
 
@@ -298,10 +414,20 @@ void AppUI::drawActivityTab(const LoRaScanner& lora) {
         _spr.setTextColor(rssiColor(pkt.rssi), rowBg);
         _spr.drawString(sigBuf, 194, rowY + 1);
 
-        char lenBuf[8];
-        snprintf(lenBuf, sizeof(lenBuf), "%2uB", pkt.len);
+        char lenBuf[10];
+        if (isRfPkt) {
+            if (pkt.len >= 1000) {
+                snprintf(lenBuf, sizeof(lenBuf), "%u.%us", pkt.len / 1000, (pkt.len % 1000) / 100);
+            } else {
+                snprintf(lenBuf, sizeof(lenBuf), "%3ums", pkt.len);
+            }
+        } else {
+            snprintf(lenBuf, sizeof(lenBuf), "%2uB", pkt.len);
+        }
         _spr.setTextColor(COL_MUTED, rowBg);
-        _spr.drawString(lenBuf, 292, rowY + 1);
+        _spr.setTextDatum(TR_DATUM);
+        _spr.drawString(lenBuf, SCREEN_W - 6, rowY + 1);
+        _spr.setTextDatum(TL_DATUM);
 
         rowY += rowH;
     }
@@ -343,7 +469,8 @@ void AppUI::drawNodesTab(const LoRaScanner& lora) {
         uint16_t rowBg = (row % 2 == 1) ? COL_CARD : COL_BG;
         if (row % 2 == 1) _spr.fillRect(4, rowY - 1, SCREEN_W - 8, rowH - 1, COL_CARD);
 
-        uint16_t pcol = (strcmp(n.proto, "LW") == 0) ? COL_ACCENT : COL_GOOD;
+        uint16_t pcol = (strcmp(n.proto, "LW") == 0) ? COL_ACCENT :
+                        (strcmp(n.proto, "RF") == 0 ? COL_WARN : COL_GOOD);
         _spr.setTextColor(pcol, rowBg);
         _spr.drawString(n.proto, 6, rowY + 1);
 
@@ -509,7 +636,8 @@ void AppUI::drawStatusTab(const BatteryMonitor& bat, const LoRaScanner& lora, co
 void AppUI::render(const BatteryMonitor& bat, const LoRaScanner& lora, const GnssMonitor& gnss, const SdLogger& sd, bool forceFull) {
     if (_asleep || !_hasSprite) return;
     uint32_t now = millis();
-    if (!forceFull && (now - _lastRenderMs < 1000)) return;
+    uint32_t minIntervalMs = (lora.isRfWatchPreset() && _tab == UiTab::ACTIVITY) ? 180 : 1000;
+    if (!forceFull && (now - _lastRenderMs < minIntervalMs)) return;
     _lastRenderMs = now;
 
     drawHeader(bat, lora);
