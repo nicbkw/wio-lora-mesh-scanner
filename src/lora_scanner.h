@@ -146,10 +146,13 @@ public:
     uint8_t nodeCount() const { return _nodeCount; }
     const DiscoveredNode& node(uint8_t idx) const { return _nodes[idx]; }
 
+    uint8_t consumeNewPacketCount() {
+        uint8_t c = _newPacketCount;
+        _newPacketCount = 0;
+        return c;
+    }
     bool consumePacketFlag() {
-        bool f = _newPacketFlag;
-        _newPacketFlag = false;
-        return f;
+        return consumeNewPacketCount() > 0;
     }
     bool consumeStateChanged() {
         bool f = _stateChanged;
@@ -187,7 +190,7 @@ private:
     bool _autoScan = true;
     bool _ecoMode = false;
     bool _radioSleeping = false;
-    uint32_t _radioSleepUntilMs = 0;
+    uint32_t _radioSleepStartMs = 0;
     uint32_t _presetStartMs = 0;
     uint32_t _dwellExtraMs = 0;
 
@@ -216,6 +219,6 @@ private:
     uint32_t _rfLastPollMs = 0;
     uint8_t _rfDualToggle = 0;
 
-    bool _newPacketFlag = false;
+    uint8_t _newPacketCount = 0;
     bool _stateChanged = true;
 };

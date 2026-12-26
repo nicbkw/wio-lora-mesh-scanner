@@ -484,7 +484,7 @@ void AppUI::drawNodesTab(const LoRaScanner& lora) {
         _spr.setTextColor(COL_MUTED, rowBg);
         _spr.drawString(tBuf, 112, rowY + 1);
 
-        char cBuf[6];
+        char cBuf[12];
         snprintf(cBuf, sizeof(cBuf), "%3lu", static_cast<unsigned long>(n.count));
         _spr.setTextColor(TFT_WHITE, rowBg);
         _spr.drawString(cBuf, 160, rowY + 1);
@@ -627,7 +627,7 @@ void AppUI::drawStatusTab(const BatteryMonitor& bat, const LoRaScanner& lora, co
                  static_cast<unsigned long>(ss.eventsLogged));
         _spr.setTextColor(COL_GOOD, COL_CARD);
     } else {
-        snprintf(s1, sizeof(s1), "%s (Press * to remount)", ss.lastError);
+        snprintf(s1, sizeof(s1), "%.34s (* remount)", ss.lastError);
         _spr.setTextColor(COL_WARN, COL_CARD);
     }
     _spr.drawString(s1, 12, y + 18);

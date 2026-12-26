@@ -41,7 +41,7 @@ A flicker-free, low-power PlatformIO firmware for the **Seeed Wio Terminal** sta
 | **Joystick Press** (`SYS`) | Log a manual GPS + RF waypoint (or remount microSD if empty) |
 
 ### USB Serial Console (`115200` baud)
-`status` | `bat` | `lora` | `gps [sleep|wake]` | `sd [list|dump|remount]` | `log` | `eco [on|off]` | `screen [on|off|<sec>]` | `watch [dual|eu|uk]` | `rfthresh <dB>` | `rfreset` | `nodes` | `scan` | `hold` | `next` | `prev` | `clear` | `mute` | `at <CMD>`
+`status` | `bat` | `lora` | `gps [sleep|wake]` | `sd [list|dump|remount]` | `log` | `eco [on|off]` | `screen [on|off|<sec>]` | `watch [dual|eu|uk]` | `rfthresh <dB>` | `rfreset` | `preset <n>` | `nodes` | `scan` | `hold` | `next` | `prev` | `clear` | `mute` | `at <CMD>`
 
 - **`watch [dual|eu|uk]`** — Lock immediately onto `RF MESH DUAL` (`869.525` + `869.618 MHz`), `RF 869.525` (`eu` / `869.525`), or `RF 869.618` (`uk` / `869.618`) in Hold `[H]` mode.
 - **`rfthresh <dB>`** — Set the RF burst detection margin above the adaptive noise floor (default `8` dB, range `4–30` dB).
@@ -82,3 +82,9 @@ pio device monitor -b 115200
 ```
 
 > **Note on `ROLE=1` and `lib/Wire`:** The Wio Terminal LoRa-E5 Chassis requires Slave UART mapping (`-DROLE=1`, moving `Serial1` to `SERCOM4`). In `framework-arduino-samd-seeed`, `Wire1` also defines `SERCOM4_*_Handler` unconditionally, causing a linker conflict when using `Wire` (for the Battery Chassis `BQ27441`). The project-local [lib/Wire](lib/Wire) guards `Wire1` behind `#if WIRE_INTERFACES_COUNT > 1 && (!defined(ROLE) || !ROLE)` so `Wire` (`SERCOM3`) and `Serial1` (`SERCOM4`) coexist cleanly without modifying global PlatformIO packages.
+
+## License
+
+This firmware (`src/`, `platformio.ini`, `README.md`) is released under the **[MIT License](LICENSE)**.
+
+The project-local [lib/Wire](lib/Wire) patch is derived from Arduino's SAMD `Wire` library (Copyright © 2015 Arduino LLC) and remains licensed under the **GNU Lesser General Public License v2.1 (or later)**, as stated in its source file headers.

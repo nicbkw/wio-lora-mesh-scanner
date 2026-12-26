@@ -103,7 +103,7 @@ bool SdLogger::logPacket(const LoRaPacket& pkt, const LoRaPreset& preset,
     const char* freqCol = (isRfPkt && strncmp(pkt.nodeId, "RF:", 3) == 0) ? (pkt.nodeId + 3) : preset.freqMhz;
     const char* syncCol = isRfPkt ? "RF" : (preset.netPublic ? "0x34" : "0x12");
 
-    char row[320];
+    char row[352];
     snprintf(row, sizeof(row),
              "%lu,%s,%s,%u,%.6f,%.6f,%.1f,%u,%.1f,%s,%s,%s,%s,%s,%s,%s,%s,%d,%d,%u,%u,%u,%s",
              static_cast<unsigned long>(pkt.timestampMs),
@@ -143,7 +143,7 @@ bool SdLogger::logEvent(const char* proto, const char* eventType, const char* no
                         const char* noteHex) {
     if (!_state.mounted) return false;
 
-    char row[320];
+    char row[352];
     snprintf(row, sizeof(row),
              "%lu,%s,%s,%u,%.6f,%.6f,%.1f,%u,%.1f,%s,%s,%s,%s,%s,%s,%s,%s,%d,0,0,%u,%u,%s",
              static_cast<unsigned long>(millis()),

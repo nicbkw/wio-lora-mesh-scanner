@@ -101,7 +101,7 @@ static void handleSerialCommand(String cmd) {
     } else if (cmd.equalsIgnoreCase("screen on")) {
         gUI.wake();
         Serial.println("Screen awake.");
-    } else if (cmd.startsWith("screen ")) {
+    } else if (cmd.startsWith("screen ") || cmd.startsWith("SCREEN ")) {
         int sec = cmd.substring(7).toInt();
         if (sec < 0) sec = 0;
         gUI.setAutoSleepSec(static_cast<uint16_t>(sec));
@@ -187,12 +187,20 @@ static void handleSerialCommand(String cmd) {
         gGnss.pause();
         gLoRa.sendRawAT(atCmd.c_str(), Serial);
         gGnss.resume();
-    } else if (cmd.startsWith("preset ")) {
+    } else if (cmd.startsWith("preset ") || cmd.startsWith("PRESET ")) {
         int idx = cmd.substring(7).toInt();
-        gLoRa.setAutoScan(false);
-        gLoRa.selectPreset(static_cast<uint8_t>(idx));
-        Serial.printf("Locked to preset [%u] %s\r\n",
-                      gLoRa.currentPresetIndex(), gLoRa.currentPreset().shortName);
+        if (idx < 0 || idx >= gLoRa.presetCount()) {
+            Serial.printf("Invalid preset index %d (valid: 0..%u)\r\n",
+                          idx, static_cast<unsigned>(gLoRa.presetCount() - 1));
+        } else if (!gLoRa.isPresetSupported(static_cast<uint8_t>(idx))) {
+            Serial.printf("Preset [%d] %s is not supported by this LoRa-E5 firmware.\r\n",
+                          idx, gLoRa.preset(static_cast<uint8_t>(idx)).shortName);
+        } else {
+            gLoRa.setAutoScan(false);
+            gLoRa.selectPreset(static_cast<uint8_t>(idx));
+            Serial.printf("Locked to preset [%u] %s\r\n",
+                          gLoRa.currentPresetIndex(), gLoRa.currentPreset().shortName);
+        }
     } else {
         Serial.printf("Unknown command: %s (try 'status')\r\n", cmd.c_str());
     }
@@ -249,14 +257,20 @@ void loop() {
     gGnss.loop();
     gLoRa.loop();
 
-    if (gLoRa.consumePacketFlag()) {
+    uint8_t newPkts = gLoRa.consumeNewPacketCount();
+    if (newPkts > 0) {
         bool isRf = (gLoRa.packetCount() > 0 && strcmp(gLoRa.packetNewest(0).proto, "RF") == 0);
         beepShort(isRf ? 2900 : 2400, isRf ? 45 : 35);
         if (gSd.state().mounted && gLoRa.packetCount() > 0) {
-            const LoRaPacket& pkt = gLoRa.packetNewest(0);
-            const LoRaPreset& preset = gLoRa.preset(pkt.presetIdx);
+            uint8_t toLog = newPkts;
+            if (toLog > gLoRa.packetCount()) toLog = gLoRa.packetCount();
             gGnss.pause();
-            gSd.logPacket(pkt, preset, gGnss.state(), gBattery.state());
+            // Log oldest-to-newest so CSV timestamps remain strictly monotonic
+            for (int i = static_cast<int>(toLog) - 1; i >= 0; --i) {
+                const LoRaPacket& pkt = gLoRa.packetNewest(static_cast<uint8_t>(i));
+                const LoRaPreset& preset = gLoRa.preset(pkt.presetIdx);
+                gSd.logPacket(pkt, preset, gGnss.state(), gBattery.state());
+            }
             gGnss.resume();
         }
         gUI.render(gBattery, gLoRa, gGnss, gSd, true);

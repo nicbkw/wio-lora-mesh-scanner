@@ -650,7 +650,7 @@ void LoRaScanner::emitRfBurst(uint8_t chIdx) {
         _dwellExtraMs += 5000;
     }
 
-    _newPacketFlag = true;
+    if (_newPacketCount < MAX_PACKETS) _newPacketCount++;
     _stateChanged = true;
 
     if (_log) {
@@ -675,7 +675,7 @@ void LoRaScanner::loop() {
     if (!_info.detected) return;
 
     if (_radioSleeping) {
-        if (millis() >= _radioSleepUntilMs) {
+        if (millis() - _radioSleepStartMs >= 6000UL) {
             _radioSleeping = false;
             // Wake LoRa-E5 from AT+LOWPOWER
             String resp;
@@ -727,7 +727,7 @@ void LoRaScanner::loop() {
                 sendAT("AT+LOWPOWER", resp, 400, nullptr);
                 _info.rxActive = false;
                 _radioSleeping = true;
-                _radioSleepUntilMs = millis() + 6000;
+                _radioSleepStartMs = millis();
                 _stateChanged = true;
             } else {
                 nextPreset();
@@ -826,22 +826,29 @@ void LoRaScanner::decodeMeshOrP2P(const uint8_t* buf, size_t len, PresetKind kin
             pos += pathLen;
         }
         if (ptype == 4 && pos + 4 <= len) {
-            // MeshCore ADVERT: starts with 32-byte Ed25519 pubkey
+            // MeshCore ADVERT: 32B Ed25519 pubkey + 4B timestamp + 64B signature + appdata
             snprintf(pkt.nodeId, sizeof(pkt.nodeId), "MC:%02X%02X%02X%02X",
                      buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]);
-            // Look for printable ASCII node name near end of advert payload
+            // Appdata starts at pos + 100: 1B flags, optional 8B lat/lon (0x10),
+            // optional 2B feat1 (0x20), optional 2B feat2 (0x40), then optional name (0x80).
             if (pos + 101 < len) {
+                uint8_t flags = buf[pos + 100];
                 size_t nameOff = pos + 101;
-                size_t nameLen = 0;
-                while (nameOff + nameLen < len && nameLen < extraSz - 1) {
-                    char ch = static_cast<char>(buf[nameOff + nameLen]);
-                    if (ch >= 32 && ch <= 126) {
-                        extraOut[nameLen++] = ch;
-                    } else {
-                        break;
+                if (flags & 0x10) nameOff += 8;
+                if (flags & 0x20) nameOff += 2;
+                if (flags & 0x40) nameOff += 2;
+                if ((flags & 0x80) && nameOff < len) {
+                    size_t nameLen = 0;
+                    while (nameOff + nameLen < len && nameLen < extraSz - 1) {
+                        char ch = static_cast<char>(buf[nameOff + nameLen]);
+                        if (ch >= 32 && ch <= 126) {
+                            extraOut[nameLen++] = ch;
+                        } else {
+                            break;
+                        }
                     }
+                    extraOut[nameLen] = '\0';
                 }
-                extraOut[nameLen] = '\0';
             }
             return;
         }
@@ -956,7 +963,7 @@ void LoRaScanner::processReceivedPacket(const String& hexStr) {
         _dwellExtraMs += 5000;
     }
 
-    _newPacketFlag = true;
+    if (_newPacketCount < MAX_PACKETS) _newPacketCount++;
     _stateChanged = true;
 
     if (_log) {

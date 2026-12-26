@@ -13,7 +13,7 @@ struct SdState {
     uint32_t packetsLogged = 0;
     uint32_t eventsLogged = 0;
     uint32_t writeErrors = 0;
-    char lastError[40] = "";
+    char lastError[48] = "";
 };
 
 class SdLogger {
